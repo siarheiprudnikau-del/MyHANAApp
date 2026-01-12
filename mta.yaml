@@ -1,0 +1,169 @@
+_schema-version: 3.3.0
+ID: MyHANAApp
+version: 1.0.0-SNAPSHOT
+description: "A simple CAP project."
+parameters:
+  enable-parallel-deployments: true
+  deploy_mode: html5-repo
+modules:
+  - name: MyHANAApp-srv
+    type: java
+    path: srv
+    parameters:
+      instances: 1
+      buildpack: sap_java_buildpack_jakarta
+    properties:
+      SPRING_PROFILES_ACTIVE: cloud,sandbox
+      JBP_CONFIG_COMPONENTS: "jres: ['com.sap.xs.java.buildpack.jre.SAPMachineJRE']"
+      JBP_CONFIG_SAP_MACHINE_JRE: '{ version: 21.+ }'
+    build-parameters:
+      builder: custom
+      commands:
+        - mvn clean package -DskipTests=true --batch-mode
+      build-result: target/*-exec.jar
+    provides:
+      - name: srv-api # required by consumers of CAP services (e.g. approuter)
+        properties:
+          srv-url: ${default-url}
+    requires:
+      - name: MyHANAApp-auth
+      - name: MyHANAApp-db
+      - name: MyHANAApp-destination
+
+  - name: MyHANAApp-db-deployer
+    type: hdb
+    path: db
+    parameters:
+      buildpack: nodejs_buildpack
+    build-parameters:
+      builder: custom
+      commands:
+        - npm run build
+    requires:
+      - name: MyHANAApp-db
+
+  - name: MyHANAApp
+    type: approuter.nodejs
+    path: app/router
+    parameters:
+      keep-existing-routes: true
+      disk-quota: 256M
+      memory: 256M
+    requires:
+      - name: srv-api
+        group: destinations
+        properties:
+          name: srv-api # must be used in xs-app.json as well
+          url: ~{srv-url}
+          forwardAuthToken: true
+      - name: MyHANAApp-auth
+      - name: MyHANAApp-destination
+      - name: MyHANAApp-html5-runtime
+    provides:
+      - name: app-api
+        properties:
+          app-protocol: ${protocol}
+          app-uri: ${default-uri}
+          url: ${default-url}
+
+  - name: MyHANAApp-app-deployer
+    type: com.sap.application.content
+    path: .
+    requires:
+      - name: MyHANAApp-auth
+      - name: srv-api
+      - name: MyHANAApp-html5-repo-host
+        parameters:
+          content-target: true
+          config:
+            HTML5Runtime_enabled: true
+    build-parameters:
+      build-result: resources
+      requires:
+
+
+  - name: MyHANAApp-destinations
+    type: com.sap.application.content
+    requires:
+      - name: MyHANAApp-auth
+        parameters:
+          service-key:
+            name: MyHANAApp-auth-key
+      - name: MyHANAApp-html5-repo-host
+        parameters:
+          service-key:
+            name: MyHANAApp-html5-repo-host-key
+      - name: srv-api
+      - name: MyHANAApp-destination
+        parameters:
+          content-target: true
+    build-parameters:
+      no-source: true
+    parameters:
+      content:
+        instance:
+          existing_destinations_policy: update
+          destinations:
+            - Name: MyHANAApp-html5-repository
+              ServiceInstanceName: MyHANAApp-html5-repo-host
+              ServiceKeyName: MyHANAApp-html5-repo-host-key
+              sap.cloud.service: MyHANAApp.service
+            - Name: MyHANAApp-auth
+              Authentication: OAuth2UserTokenExchange
+              ServiceInstanceName: MyHANAApp-auth
+              ServiceKeyName: MyHANAApp-auth-key
+              sap.cloud.service: MyHANAApp.service
+resources:
+  - name: MyHANAApp-auth
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: xsuaa
+      service-plan: application
+      path: ./xs-security.json
+      config:
+        xsappname: MyHANAApp-${org}-${space}
+        tenant-mode: dedicated
+        oauth2-configuration:
+          credential-types:
+            - "binding-secret"
+            - "x509"
+          redirect-uris:
+            - https://*~{app-api/app-uri}/**
+    requires:
+      - name: app-api
+  - name: MyHANAApp-db
+    type: com.sap.xs.hdi-container
+    parameters:
+      service: hana
+      service-plan: hdi-shared
+  - name: MyHANAApp-destination
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: destination
+      service-plan: lite
+      config:
+        HTML5Runtime_enabled: true
+        init_data:
+          instance:
+            existing_destinations_policy: update
+            destinations:
+              - Name: srv-api
+                URL: ~{srv-api/srv-url}
+                Authentication: NoAuthentication
+                Type: HTTP
+                ProxyType: Internet
+                HTML5.ForwardAuthToken: true
+                HTML5.DynamicDestination: true
+    requires:
+      - name: srv-api
+
+  - name: MyHANAApp-html5-repo-host
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: html5-apps-repo
+      service-plan: app-host
+  - name: MyHANAApp-html5-runtime
+    type: org.cloudfoundry.managed-service
+    parameters:
+      service: html5-apps-repo
+      service-plan: app-runtime
